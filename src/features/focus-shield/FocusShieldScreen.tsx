@@ -11,7 +11,8 @@ import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
 import { IconButton } from '@/components/IconButton';
 import { Chip } from '@/components/Chip';
-import { Stepper } from '@/components/Stepper';
+import { DurationPicker } from '@/components/DurationPicker';
+import { HmsClock } from '@/components/HmsClock';
 import { SectionTitle } from '@/components/SectionTitle';
 import { ErrorBanner, LoadingState } from '@/components/EmptyState';
 import { AppText } from '@/components/AppText';
@@ -162,10 +163,11 @@ export function FocusShieldScreen() {
 
   // ----- duration -----
   const [durationKey, setDurationKey] = useState<string>('45');
-  const [customMinutes, setCustomMinutes] = useState<number>(60);
-  const minutes = durationKey === 'custom'
-    ? customMinutes
-    : SHIELD_PRESETS.find((preset) => preset.key === durationKey)?.minutes ?? 45;
+  const [customSeconds, setCustomSeconds] = useState<number>(60 * 60);
+  const durationSeconds = durationKey === 'custom'
+    ? customSeconds
+    : (SHIELD_PRESETS.find((preset) => preset.key === durationKey)?.minutes ?? 45) * 60;
+  const minutes = durationSeconds / 60;
 
   const [busy, setBusy] = useState(false);
 
@@ -193,8 +195,9 @@ export function FocusShieldScreen() {
       toast(`${selectedBag.name} is empty. Add at least one app before starting.`, 'error');
       return;
     }
-    refreshPermissions();
-    if (!permissions.accessibility || !permissions.overlay) {
+    const freshPermissions = supported ? readPermissions() : { accessibility: false, overlay: false };
+    setPermissions(freshPermissions);
+    if (!freshPermissions.accessibility || !freshPermissions.overlay) {
       toast('Grant both permissions above before starting.', 'error');
       return;
     }
@@ -438,29 +441,32 @@ export function FocusShieldScreen() {
           </View>
           {durationKey === 'custom' ? (
             <View style={{ marginTop: 14, gap: 8 }}>
-              <Stepper
-                label="Custom duration"
-                value={customMinutes}
-                onChange={setCustomMinutes}
-                min={SHIELD_MIN_CUSTOM_MINUTES}
-                max={SHIELD_MAX_CUSTOM_MINUTES}
-                step={15}
-                suffix="min"
-                editable
+              <DurationPicker
+                value={customSeconds}
+                onChange={setCustomSeconds}
+                min={SHIELD_MIN_CUSTOM_MINUTES * 60}
+                max={SHIELD_MAX_CUSTOM_MINUTES * 60}
               />
               <AppText variant="caption" color="muted">
-                Choose {SHIELD_MIN_CUSTOM_MINUTES} minutes to 10 hours.
+                Choose {SHIELD_MIN_CUSTOM_MINUTES} minutes to 10 hours in hours, minutes and seconds.
               </AppText>
             </View>
           ) : null}
           <View style={[styles.endRow, { borderTopColor: colors.divider, marginTop: 14, paddingTop: 12 }]}>
-            <Ionicons name="time-outline" size={16} color={colors.primary} />
-            <AppText variant="small" color="secondary" style={styles.flex}>
-              Ends around{' '}
-              <AppText variant="small" weight="700" color="text">
+            <HmsClock
+              totalSeconds={durationSeconds}
+              numberSize={26}
+              color={colors.primary}
+              accentColor={colors.muted}
+            />
+            <View style={[styles.flex, styles.endMeta]}>
+              <AppText variant="overline" color="muted">
+                Ends around
+              </AppText>
+              <AppText variant="body" weight="700">
                 {endTimePreview}
               </AppText>
-            </AppText>
+            </View>
           </View>
         </Card>
       </View>
@@ -634,7 +640,14 @@ const styles = StyleSheet.create({
   selectedMark: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   selectedRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  endRow: { flexDirection: 'row', alignItems: 'center', gap: 8, borderTopWidth: StyleSheet.hairlineWidth },
+  endRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  endMeta: { alignItems: 'flex-end' },
   lockNotice: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, marginBottom: 12 },
   featureRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
   featureIcon: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },

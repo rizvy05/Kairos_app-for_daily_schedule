@@ -5,11 +5,13 @@ import { DEFAULT_NOTIFICATION_PREFS, DEFAULT_PRIVACY, sanitizeNotificationPrefs,
 import { DAY_MS, combineDateAndTime, toDateKey } from '@/utils/date';
 import { eventOccurrencesInRange } from '@/utils/recurrence';
 import {
+  ensureReminderChannel,
   getPermissionInfo,
   scheduleReminderNotification,
   type NotificationContent,
   type ReminderTrigger,
 } from './notifications';
+import { notificationSoundForTone } from './sounds';
 import { STORAGE_KEYS, readJson } from './storage';
 import { listTasks } from '@/repositories/tasksRepository';
 import { listEvents } from '@/repositories/eventsRepository';
@@ -54,13 +56,6 @@ async function cancelEverything(): Promise<void> {
   }
 }
 
-async function scheduleOne(
-  content: NotificationContent,
-  trigger: ReminderTrigger,
-): Promise<string | null> {
-  return scheduleReminderNotification(content, trigger);
-}
-
 function privateContent(hideDetails: boolean, title: string, body: string, source: string): NotificationContent {
   if (hideDetails) {
     return { title: 'KAIROS reminder', body: 'Open KAIROS to see what needs your attention.', data: { source } };
@@ -101,6 +96,13 @@ async function doSync(): Promise<void> {
     notifyListeners();
     return;
   }
+
+  const channelId = await ensureReminderChannel(prefs.reminderTone);
+  const sound = notificationSoundForTone(prefs.reminderTone);
+  const scheduleOne = (
+    content: NotificationContent,
+    trigger: ReminderTrigger,
+  ): Promise<string | null> => scheduleReminderNotification({ ...content, sound }, trigger, channelId);
 
   const synced: SyncedReminderRow[] = [];
 

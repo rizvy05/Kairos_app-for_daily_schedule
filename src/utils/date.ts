@@ -221,6 +221,28 @@ export function formatClock(totalSeconds: number): string {
   return `${pad2(m)}:${pad2(s)}`;
 }
 
+export interface ClockParts {
+  hours: number;
+  minutes: number;
+  seconds: number;
+}
+
+/** Splits a duration into hour, minute and second parts. */
+export function splitClockSeconds(totalSeconds: number): ClockParts {
+  const seconds = Math.max(0, Math.round(totalSeconds));
+  return {
+    hours: Math.floor(seconds / 3600),
+    minutes: Math.floor((seconds % 3600) / 60),
+    seconds: seconds % 60,
+  };
+}
+
+/** Formats a countdown clock as HH:MM:SS, always showing hours, minutes and seconds. */
+export function formatCountdown(totalSeconds: number): string {
+  const { hours, minutes, seconds } = splitClockSeconds(totalSeconds);
+  return `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`;
+}
+
 export function formatHoursDecimal(totalSeconds: number): string {
   const hours = totalSeconds / 3600;
   if (hours >= 10) return hours.toFixed(0);

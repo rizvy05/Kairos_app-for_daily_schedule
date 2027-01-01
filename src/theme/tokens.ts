@@ -254,6 +254,46 @@ export const COMPLETION_COLORS = {
   divider: '#E7E7EC',
 } as const;
 
+/**
+ * Selectable clock colours for the full-screen focus timer and Focus Shield countdown.
+ * Each accent has a light and dark value verified for WCAG AA contrast against every
+ * theme's background and card surfaces by `scripts/check-contrast.mjs`.
+ */
+export type ClockColorId = 'auto' | 'amber' | 'jade' | 'ocean' | 'berry' | 'violet';
+
+export interface ClockColorOption {
+  id: ClockColorId;
+  label: string;
+  light: string | null;
+  dark: string | null;
+}
+
+export const CLOCK_COLOR_OPTIONS: ClockColorOption[] =
+  /* CLOCK_COLORS_JSON_START */ [
+    { "id": "auto", "label": "Auto", "light": null, "dark": null },
+    { "id": "amber", "label": "Amber", "light": "#8A5A12", "dark": "#F2C572" },
+    { "id": "jade", "label": "Jade", "light": "#236B4B", "dark": "#86D8AD" },
+    { "id": "ocean", "label": "Ocean", "light": "#1C5E85", "dark": "#8CC8F0" },
+    { "id": "berry", "label": "Berry", "light": "#8B2E57", "dark": "#F09ABF" },
+    { "id": "violet", "label": "Violet", "light": "#5A3D9A", "dark": "#C3ABF5" }
+  ] /* CLOCK_COLORS_JSON_END */;
+
+export function isClockColorId(value: unknown): value is ClockColorId {
+  return CLOCK_COLOR_OPTIONS.some((option) => option.id === value);
+}
+
+export function clockColorLabel(id: ClockColorId): string {
+  return CLOCK_COLOR_OPTIONS.find((option) => option.id === id)?.label ?? 'Auto';
+}
+
+/** Resolves a clock accent for the active light/dark mode; `null` means follow the timer mode colour. */
+export function resolveClockColor(id: ClockColorId, isDark: boolean): string | null {
+  if (id === 'auto') return null;
+  const option = CLOCK_COLOR_OPTIONS.find((item) => item.id === id);
+  if (!option) return null;
+  return isDark ? option.dark : option.light;
+}
+
 /** Neutral overlay and elevation colours used by every theme. */
 export const OVERLAY_COLORS = {
   light: 'rgba(22, 20, 18, 0.42)',

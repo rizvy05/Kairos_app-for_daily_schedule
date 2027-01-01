@@ -7,15 +7,14 @@ import { useFeedback } from './FeedbackProvider';
 import { STORAGE_KEYS, readJson, writeJson } from '@/services/storage';
 import { createFocusSession } from '@/repositories/focusRepository';
 import {
-  FOCUS_CHANNEL_ID,
   cancelNotification,
-  ensureChannels,
+  ensureFocusChannel,
   getPermissionInfo,
   scheduleReminderNotification,
 } from '@/services/notifications';
 import { onRemindersResynced } from '@/services/reminderSync';
 import { subscribeSettingsReload } from '@/stores/settingsEvents';
-import { playCompletionChime } from '@/services/chime';
+import { notificationSoundForTone, playAlertTone, playTimerCue } from '@/services/sounds';
 import { hapticSuccess } from '@/services/feedback';
 import { createId } from '@/utils/id';
 import { formatDuration } from '@/utils/date';
@@ -73,13 +72,13 @@ const STATUSES: FocusTimerStatus[] = ['idle', 'running', 'paused'];
 export function focusDurationFor(kind: FocusTimerKind, settings: FocusSettings): number {
   switch (kind) {
     case 'pomodoro':
-      return settings.pomodoroMinutes * 60;
+      return settings.pomodoroSeconds;
     case 'short_break':
-      return settings.shortBreakMinutes * 60;
+      return settings.shortBreakSeconds;
     case 'long_break':
-      return settings.longBreakMinutes * 60;
+      return settings.longBreakSeconds;
     case 'custom':
-      return settings.customMinutes * 60;
+      return settings.customSeconds;
     default:
       return 0;
   }
@@ -224,7 +223,8 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
         }
         return;
       }
-      await ensureChannels();
+      const focusTone = settingsRef.current.focusSettings.alertTone;
+      const channelId = await ensureFocusChannel(focusTone);
       const plannedMs = rec.plannedSeconds * 1000;
       const endsAt = rec.segmentStartedAt + Math.max(0, plannedMs - rec.elapsedMs);
       if (endsAt <= Date.now() + 1500) return;
@@ -243,9 +243,9 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
         : 'Break finished';
       const body = `${rec.label ?? modeLabel} · ${formatDuration(rec.plannedSeconds, { compact: true })}`;
       const id = await scheduleReminderNotification(
-        { title, body, data: { source: 'focus' } },
+        { title, body, data: { source: 'focus' }, sound: notificationSoundForTone(focusTone) },
         { kind: 'date', at: endsAt },
-        FOCUS_CHANNEL_ID,
+        channelId,
       );
       if (!id) return;
       const latest = recordRef.current;
@@ -306,7 +306,7 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
         }
 
         if (settings.vibrationEnabled) hapticSuccess();
-        if (settings.soundEnabled) void playCompletionChime();
+        if (settings.soundEnabled) playAlertTone(settings.alertTone);
         if (isFocusTimerKind(rec.kind)) {
           showToast(
             rec.kind === 'pomodoro'
@@ -443,6 +443,7 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
       notificationId: null,
     };
     commit(next);
+    if (settings.cueSoundsEnabled) playTimerCue('start');
     if (planned > 0) void scheduleCompletion(next, true);
   }, [commit, scheduleCompletion]);
 
@@ -461,6 +462,7 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
       notificationId: null,
     };
     commit(next);
+    if (settingsRef.current.focusSettings.cueSoundsEnabled) playTimerCue('pause');
     if (rec.notificationId) void cancelNotification(rec.notificationId);
   }, [commit]);
 
@@ -478,6 +480,7 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
       notificationId: null,
     };
     commit(next);
+    if (settingsRef.current.focusSettings.cueSoundsEnabled) playTimerCue('resume');
     if (rec.plannedSeconds > 0) {
       if (remainingMsAt(next, at) <= 0) void finishCountdown(next);
       else void scheduleCompletion(next, false);
@@ -497,6 +500,7 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
         cycleCount: rec.cycleCount,
       }),
     );
+    if (settings.cueSoundsEnabled) playTimerCue('reset');
   }, [commit]);
 
   const finishStopwatch = useCallback(() => {
@@ -527,6 +531,7 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
     })
       .then(() => {
         if (settings.vibrationEnabled) hapticSuccess();
+        if (settings.soundEnabled) playAlertTone(settings.alertTone);
         showToast(`Stopwatch saved · ${formatDuration(actualSeconds, { compact: true })}`, 'success');
       })
       .catch(() => {
@@ -573,6 +578,7 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
         clientId: createId('focus'),
       };
       commit(next);
+      if (settings.cueSoundsEnabled) playTimerCue('start');
       if (planned > 0) void scheduleCompletion(next, true);
       return true;
     },
@@ -614,6 +620,31 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
       endsAt,
     };
   }, [record, now]);
+
+  // Re-register the scheduled completion alert when the user picks a different tone.
+  useEffect(() => {
+    const rec = recordRef.current;
+    if (rec.status !== 'running' || rec.plannedSeconds <= 0) return;
+    if (rec.notificationId) void cancelNotification(rec.notificationId);
+    const next = { ...rec, notificationId: null };
+    commit(next);
+    void scheduleCompletion(next, false);
+  }, [focusSettings.alertTone, commit, scheduleCompletion]);
+
+  // Subtle tick during the final three seconds of a countdown.
+  const lastTickRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!ready || record.status !== 'running' || record.plannedSeconds <= 0) {
+      lastTickRef.current = null;
+      return;
+    }
+    const remaining = snapshot.remainingSeconds;
+    if (remaining < 1 || remaining > 3) return;
+    const key = `${record.clientId ?? ''}:${record.segmentStartedAt ?? 0}:${remaining}`;
+    if (lastTickRef.current === key) return;
+    lastTickRef.current = key;
+    if (settingsRef.current.focusSettings.cueSoundsEnabled) playTimerCue('tick');
+  }, [ready, record, snapshot.remainingSeconds]);
 
   const value = useMemo<FocusTimerContextValue>(
     () => ({

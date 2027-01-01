@@ -377,7 +377,7 @@ export function BagEditorScreen() {
         maxToRenderPerBatch={24}
         windowSize={9}
         ListEmptyComponent={
-          data.appsError ? null : (
+          data.appsError ? undefined : (
             <Card padding={theme.layout.compact ? 12 : 14}>
               <EmptyState
                 compact

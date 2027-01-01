@@ -9,7 +9,7 @@ import { useSettings } from '@/providers/SettingsProvider';
 import { useFeedback } from '@/providers/FeedbackProvider';
 import { useFocusTimer, type FocusTimerKind } from '@/providers/FocusTimerProvider';
 import { useFocusShield } from '@/providers/FocusShieldProvider';
-import { AppText } from '@/components/AppText';
+import { AppText, type TextColorToken } from '@/components/AppText';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
 import { IconButton } from '@/components/IconButton';
@@ -17,34 +17,36 @@ import { Chip } from '@/components/Chip';
 import { RingProgress } from '@/components/Progress';
 import { PageHeader, TabScreen } from '@/components/Screen';
 import { SectionTitle } from '@/components/SectionTitle';
-import { SegmentedControl } from '@/components/SegmentedControl';
-import { Stepper } from '@/components/Stepper';
-import { SwitchRow } from '@/components/SwitchRow';
 import { TextField } from '@/components/TextField';
 import { ErrorBanner } from '@/components/EmptyState';
 import { FadeInView } from '@/components/Animated';
+import { DurationPicker } from '@/components/DurationPicker';
+import { HmsClock } from '@/components/HmsClock';
 import { FOCUS_MODE_LABEL } from '@/constants/options';
 import { listFocusSessions, FOCUS_TYPES } from '@/repositories/focusRepository';
 import { listTasks } from '@/repositories/tasksRepository';
 import { listProjects } from '@/repositories/projectsRepository';
 import type { FocusSession, ProjectSummary, Task } from '@/types/models';
-import { formatClock, formatDuration, formatTimestamp, dayStartMs, dayEndMs, toDateKey } from '@/utils/date';
-
-const KIND_OPTIONS: { value: FocusTimerKind; label: string; icon: string }[] = [
-  { value: 'pomodoro', label: 'Pomodoro', icon: 'timer-outline' },
-  { value: 'short_break', label: 'Short break', icon: 'cafe-outline' },
-  { value: 'long_break', label: 'Long break', icon: 'moon-outline' },
-  { value: 'custom', label: 'Custom', icon: 'hourglass-outline' },
-  { value: 'stopwatch', label: 'Stopwatch', icon: 'stopwatch-outline' },
-];
-
-const KIND_LABEL: Record<FocusTimerKind, string> = {
-  pomodoro: 'Pomodoro',
-  short_break: 'Short break',
-  long_break: 'Long break',
-  custom: 'Custom timer',
-  stopwatch: 'Stopwatch',
-};
+import {
+  formatCountdown,
+  formatDuration,
+  formatTimestamp,
+  dayStartMs,
+  dayEndMs,
+  toDateKey,
+} from '@/utils/date';
+import { FocusFullScreenTimer } from './FocusFullScreenTimer';
+import {
+  durationBoundsFor,
+  durationForKind,
+  durationPatchFor,
+  isBreakKind,
+  TIMER_DURATION_PRESETS,
+  TIMER_KIND_ICON,
+  TIMER_KIND_LABEL,
+  TIMER_MODE_OPTIONS,
+  type TimerModeOption,
+} from './timerConfig';
 
 interface FocusData {
   tasks: Task[];
@@ -83,18 +85,20 @@ export function FocusScreen() {
     selectKind,
     setContext,
   } = useFocusTimer();
-  const { supported: shieldSupported, state: shieldState } = useFocusShield();
+  const { supported: shieldSupported, state: shieldState, now: shieldNow } = useFocusShield();
   const now = useNow(30_000);
   const todayKey = toDateKey(now);
   const { data, loading, refreshing, error, refresh } = useQuery(() => loadFocusData(), []);
   const [picker, setPicker] = useState<'task' | 'project' | null>(null);
   const [pickerSearch, setPickerSearch] = useState('');
   const [customLabel, setCustomLabel] = useState('');
+  const [fullScreenOpen, setFullScreenOpen] = useState(false);
 
   const running = status === 'running';
   const paused = status === 'paused';
   const active = running || paused;
   const isStopwatch = kind === 'stopwatch';
+  const isBreak = isBreakKind(kind);
 
   // Keep the custom label in sync with the persisted timer context when no task/project is selected.
   useEffect(() => {
@@ -175,6 +179,7 @@ export function FocusScreen() {
   };
 
   const handleSelectKind = (next: FocusTimerKind) => {
+    if (next === kind) return;
     if (active) {
       toast('Reset the current timer before switching modes.', 'default');
       return;
@@ -197,15 +202,36 @@ export function FocusScreen() {
 
   const recentSessions = useMemo(() => (data?.sessions ?? []).slice(0, 4), [data]);
 
-  const displayTime = isStopwatch ? formatClock(elapsedSeconds) : formatClock(remainingSeconds);
   const ringProgress = isStopwatch
     ? active
       ? (elapsedSeconds % 60) / 60
       : 0
     : progress ?? 0;
-  const ringColor = isStopwatch ? colors.info : status === 'idle' ? colors.primary : colors.primary;
+  const accentToken: TextColorToken = isBreak ? 'warning' : isStopwatch ? 'info' : 'primary';
+  const accentColor = isBreak ? colors.warning : isStopwatch ? colors.info : colors.primary;
+  const accentSoft = isBreak ? colors.warningSoft : isStopwatch ? colors.infoSoft : colors.primarySoft;
+
+  const currentDurationSeconds = durationForKind(kind, focusSettings);
+  const durationBounds = durationBoundsFor(kind);
+  const durationPresets = useMemo(
+    () =>
+      TIMER_DURATION_PRESETS.filter(
+        (preset) => preset.seconds >= durationBounds.min && preset.seconds <= durationBounds.max,
+      ),
+    [durationBounds.min, durationBounds.max],
+  );
+  const selectedMode = TIMER_MODE_OPTIONS.find((option) => option.value === kind) ?? TIMER_MODE_OPTIONS[0];
+  const focusModes = TIMER_MODE_OPTIONS.filter((option) => option.group === 'focus');
+  const breakModes = TIMER_MODE_OPTIONS.filter((option) => option.group === 'break');
 
   const shieldRunning = shieldState.status === 'active' || shieldState.status === 'break';
+  const shieldRemainingSeconds =
+    shieldState.status === 'active' && shieldState.endsAt
+      ? Math.max(0, Math.ceil((shieldState.endsAt - shieldNow) / 1000))
+      : shieldState.status === 'break' && shieldState.breakEndsAt
+        ? Math.max(0, Math.ceil((shieldState.breakEndsAt - shieldNow) / 1000))
+        : null;
+
   const contextSummary =
     selectedTask?.title ?? selectedProject?.name ?? (label && label.trim().length > 0 ? label : 'No task or project');
 
@@ -237,29 +263,40 @@ export function FocusScreen() {
       {error ? <ErrorBanner message={error} onRetry={() => void refresh()} /> : null}
 
       <Card>
-        <SegmentedControl
-          options={KIND_OPTIONS}
-          value={kind}
-          onChange={handleSelectKind}
-          scrollable
-          size="sm"
-          accessibilityLabel="Timer mode"
-        />
+        <View style={styles.timerHeader}>
+          <View style={[styles.statusPill, { backgroundColor: accentSoft, borderRadius: theme.radii.full }]}>
+            <Ionicons name={TIMER_KIND_ICON[kind]} size={14} color={accentColor} />
+            <AppText variant="caption" weight="700" color={accentToken}>
+              {TIMER_KIND_LABEL[kind]}
+              {status !== 'idle' ? ` · ${running ? 'running' : 'paused'}` : ''}
+            </AppText>
+          </View>
+          <Pressable
+            onPress={() => setFullScreenOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Open full-screen timer"
+            style={({ pressed }) => [
+              styles.fullScreenPill,
+              { backgroundColor: colors.surfaceSecondary, borderRadius: theme.radii.full, opacity: pressed ? 0.72 : 1 },
+            ]}>
+            <Ionicons name="expand-outline" size={15} color={colors.primary} />
+            <AppText variant="caption" weight="700" color="primary">
+              Full screen
+            </AppText>
+          </Pressable>
+        </View>
 
         <View style={styles.timerWrap}>
           <RingProgress
             progress={Math.max(0, Math.min(1, ringProgress))}
             size={248}
             strokeWidth={13}
-            color={ringColor}
+            color={accentColor}
             trackColor={colors.surfaceSecondary}>
-            <View style={{ alignItems: 'center', gap: 2 }}>
-              <AppText variant="number" style={{ fontSize: 50, lineHeight: 56, letterSpacing: -1 }}>
-                {displayTime}
-              </AppText>
+            <View style={{ alignItems: 'center', gap: 2, paddingHorizontal: 4 }}>
+              <HmsClock totalSeconds={isStopwatch ? elapsedSeconds : remainingSeconds} numberSize={30} color={accentColor} accentColor={accentColor} />
               <AppText variant="caption" color="secondary">
-                {KIND_LABEL[kind]}
-                {status !== 'idle' ? ` · ${running ? 'running' : 'paused'}` : ''}
+                {isStopwatch ? (active ? 'elapsed' : 'stopwatch') : active ? 'remaining' : 'ready'}
               </AppText>
               {kind === 'pomodoro' && cycleCount > 0 ? (
                 <AppText variant="caption" color="muted">
@@ -275,7 +312,7 @@ export function FocusScreen() {
           </RingProgress>
         </View>
 
-        {kind === 'stopwatch' ? (
+        {isStopwatch ? (
           <AppText variant="caption" color="muted" align="center" style={{ marginTop: 2 }}>
             {status === 'idle' ? 'Track open-ended work and save it to your history when you finish.' : 'Elapsed time'}
           </AppText>
@@ -293,7 +330,7 @@ export function FocusScreen() {
         <View style={styles.controlsRow}>
           {status === 'idle' ? (
             <Button
-              label={isStopwatch ? 'Start stopwatch' : 'Start focus'}
+              label={isStopwatch ? 'Start stopwatch' : isBreak ? 'Start break' : 'Start focus'}
               icon="play"
               size="lg"
               onPress={handleStart}
@@ -307,17 +344,15 @@ export function FocusScreen() {
           {paused ? (
             <Button label="Resume" icon="play" variant="primary" size="lg" onPress={resume} style={{ flex: 1 }} />
           ) : null}
-          {active ? (
-            isStopwatch ? (
-              <Button
-                label="Finish & save"
-                icon="checkmark-outline"
-                variant="success"
-                size="lg"
-                onPress={handleFinishStopwatch}
-                style={{ flex: 1 }}
-              />
-            ) : null
+          {active && isStopwatch ? (
+            <Button
+              label="Finish & save"
+              icon="checkmark-outline"
+              variant="success"
+              size="lg"
+              onPress={handleFinishStopwatch}
+              style={{ flex: 1 }}
+            />
           ) : null}
         </View>
 
@@ -333,6 +368,109 @@ export function FocusScreen() {
           </View>
         ) : null}
       </Card>
+
+      <View style={{ gap: 10 }}>
+        <SectionTitle
+          title="Timer setup"
+          subtitle="Choose a mode, then tune hours, minutes and seconds"
+          actionLabel="Preferences"
+          onAction={() => router.push('/settings/focus' as Href)}
+        />
+        <Card>
+          <AppText variant="label" color="secondary">
+            Focus
+          </AppText>
+          <View style={styles.modeRow}>
+            {focusModes.map((option) => (
+              <ModeTile
+                key={option.value}
+                option={option}
+                selected={kind === option.value}
+                durationLabel={
+                  option.value === 'stopwatch'
+                    ? 'Counts up'
+                    : formatDuration(durationForKind(option.value, focusSettings), { compact: true })
+                }
+                onPress={() => handleSelectKind(option.value)}
+              />
+            ))}
+          </View>
+
+          <AppText variant="label" color="secondary" style={{ marginTop: 14 }}>
+            Break
+          </AppText>
+          <View style={styles.modeRow}>
+            {breakModes.map((option) => (
+              <ModeTile
+                key={option.value}
+                option={option}
+                selected={kind === option.value}
+                durationLabel={formatDuration(durationForKind(option.value, focusSettings), { compact: true })}
+                onPress={() => handleSelectKind(option.value)}
+              />
+            ))}
+          </View>
+
+          <View style={[styles.setupDivider, { backgroundColor: colors.divider }]} />
+
+          {isStopwatch ? (
+            <View style={styles.infoRow}>
+              <View style={[styles.infoIcon, { backgroundColor: colors.infoSoft, borderRadius: theme.radii.sm }]}>
+                <Ionicons name="stopwatch-outline" size={17} color={colors.info} />
+              </View>
+              <AppText variant="caption" color="secondary" style={styles.flex}>
+                Stopwatch counts up in hours, minutes and seconds. Finish and save it when your session ends.
+              </AppText>
+            </View>
+          ) : (
+            <>
+              <View style={styles.setupHeader}>
+                <View style={styles.flex}>
+                  <AppText variant="body" weight="600">
+                    {TIMER_KIND_LABEL[kind]} duration
+                  </AppText>
+                  <AppText variant="caption" color="secondary">
+                    {selectedMode.description}
+                  </AppText>
+                </View>
+                <AppText variant="label" color="primary">
+                  {formatCountdown(currentDurationSeconds)}
+                </AppText>
+              </View>
+
+              <View style={{ marginTop: 12 }}>
+                <DurationPicker
+                  value={currentDurationSeconds}
+                  min={durationBounds.min}
+                  max={durationBounds.max}
+                  disabled={active}
+                  onChange={(seconds) => updateFocusSettings(durationPatchFor(kind, seconds))}
+                />
+              </View>
+
+              <View style={styles.presetRow}>
+                {durationPresets.map((preset) => (
+                  <Chip
+                    key={preset.label}
+                    label={preset.label}
+                    size="sm"
+                    selected={currentDurationSeconds === preset.seconds}
+                    disabled={active}
+                    onPress={() => updateFocusSettings(durationPatchFor(kind, preset.seconds))}
+                    accessibilityLabel={`Set ${TIMER_KIND_LABEL[kind]} to ${preset.label}`}
+                  />
+                ))}
+              </View>
+
+              <AppText variant="caption" color="muted" style={{ marginTop: 10 }}>
+                {active
+                  ? 'Reset the current timer before changing its length.'
+                  : 'Length changes apply immediately while the timer is idle.'}
+              </AppText>
+            </>
+          )}
+        </Card>
+      </View>
 
       <View style={{ gap: 10 }}>
         <SectionTitle title="Focus on" subtitle="Associate this session with a task or project" />
@@ -488,107 +626,51 @@ export function FocusScreen() {
                 {!shieldSupported
                   ? 'Requires the Android development build with Accessibility and overlay permissions.'
                   : shieldState.status === 'active'
-                    ? 'Apps in your chosen bag are blocked until the session ends.'
+                    ? `Apps in your chosen bag are blocked${shieldRemainingSeconds !== null ? ` · ${formatCountdown(shieldRemainingSeconds)} left` : ' until the session ends'}.`
                     : shieldState.status === 'break'
-                      ? 'Blocking resumes automatically when the break ends.'
+                      ? `Blocking resumes automatically${shieldRemainingSeconds !== null ? ` in ${formatCountdown(shieldRemainingSeconds)}` : ' when the break ends'}.`
                       : shieldState.status === 'completed'
                         ? 'Open the completion screen to save your session.'
                         : 'Choose a bag, set a duration and slide to start.'}
               </AppText>
             </View>
           </View>
-          <View style={{ marginTop: 12 }}>
-            <Button
-              label={
-                shieldState.status === 'active' || shieldState.status === 'break'
-                  ? 'Open active shield'
-                  : shieldState.status === 'completed'
+          {shieldRunning ? (
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+              <Button
+                label="Open shield"
+                icon="shield-checkmark-outline"
+                variant="secondary"
+                onPress={() => router.push('/focus-shield/active' as Href)}
+                style={{ flex: 1 }}
+              />
+              <Button
+                label="Full screen"
+                icon="expand-outline"
+                variant="soft"
+                onPress={() => router.push('/focus-shield/active?fullscreen=1' as Href)}
+                style={{ flex: 1 }}
+              />
+            </View>
+          ) : (
+            <View style={{ marginTop: 12 }}>
+              <Button
+                label={
+                  shieldState.status === 'completed'
                     ? 'View completion'
                     : 'Open Focus Shield'
-              }
-              icon="shield-checkmark-outline"
-              variant="soft"
-              onPress={() =>
-                router.push(
-                  (shieldState.status === 'active' || shieldState.status === 'break'
-                    ? '/focus-shield/active'
-                    : shieldState.status === 'completed'
-                      ? '/focus-shield/complete'
-                      : '/focus-shield') as Href,
-                )
-              }
-              fullWidth
-            />
-          </View>
-        </Card>
-      </View>
-
-      <View style={{ gap: 10 }}>
-        <SectionTitle title="Timer settings" subtitle="Defaults for new sessions. Changes apply to the next idle timer." />
-        <Card>
-          <View style={{ gap: 12 }}>
-            <Stepper
-              label="Pomodoro length"
-              value={focusSettings.pomodoroMinutes}
-              onChange={(value) => updateFocusSettings({ pomodoroMinutes: value })}
-              min={5}
-              max={120}
-              step={5}
-              suffix="min"
-            />
-            <Stepper
-              label="Short break length"
-              value={focusSettings.shortBreakMinutes}
-              onChange={(value) => updateFocusSettings({ shortBreakMinutes: value })}
-              min={1}
-              max={60}
-              step={1}
-              suffix="min"
-            />
-            <Stepper
-              label="Long break length"
-              value={focusSettings.longBreakMinutes}
-              onChange={(value) => updateFocusSettings({ longBreakMinutes: value })}
-              min={5}
-              max={120}
-              step={5}
-              suffix="min"
-            />
-            <Stepper
-              label="Long break every"
-              value={focusSettings.longBreakEvery}
-              onChange={(value) => updateFocusSettings({ longBreakEvery: value })}
-              min={2}
-              max={8}
-              step={1}
-              suffix="pomodoros"
-            />
-            <Stepper
-              label="Custom timer length"
-              value={focusSettings.customMinutes}
-              onChange={(value) => updateFocusSettings({ customMinutes: value })}
-              min={5}
-              max={300}
-              step={5}
-              suffix="min"
-            />
-          </View>
-        </Card>
-        <Card padding={theme.layout.compact ? 12 : 16}>
-          <SwitchRow
-            title="Completion sound"
-            description="Play a gentle chime when a timer finishes"
-            icon="musical-notes-outline"
-            value={focusSettings.soundEnabled}
-            onValueChange={(value) => updateFocusSettings({ soundEnabled: value })}
-          />
-          <SwitchRow
-            title="Vibration"
-            description="Vibrate when a session completes"
-            icon="phone-portrait-outline"
-            value={focusSettings.vibrationEnabled}
-            onValueChange={(value) => updateFocusSettings({ vibrationEnabled: value })}
-          />
+                }
+                icon="shield-checkmark-outline"
+                variant="soft"
+                onPress={() =>
+                  router.push(
+                    (shieldState.status === 'completed' ? '/focus-shield/complete' : '/focus-shield') as Href,
+                  )
+                }
+                fullWidth
+              />
+            </View>
+          )}
         </Card>
       </View>
 
@@ -599,6 +681,25 @@ export function FocusScreen() {
           </AppText>
         </FadeInView>
       ) : null}
+
+      <FocusFullScreenTimer
+        visible={fullScreenOpen}
+        onClose={() => setFullScreenOpen(false)}
+        ready={ready}
+        kind={kind}
+        status={status}
+        remainingSeconds={remainingSeconds}
+        elapsedSeconds={elapsedSeconds}
+        plannedSeconds={plannedSeconds}
+        progress={progress}
+        contextLabel={contextSummary}
+        cycleCount={cycleCount}
+        onStart={handleStart}
+        onPause={pause}
+        onResume={resume}
+        onReset={() => void handleReset()}
+        onFinishStopwatch={handleFinishStopwatch}
+      />
 
       <Modal
         visible={picker !== null}
@@ -728,11 +829,75 @@ export function FocusScreen() {
   );
 }
 
+function ModeTile({
+  option,
+  selected,
+  durationLabel,
+  onPress,
+}: {
+  option: TimerModeOption;
+  selected: boolean;
+  durationLabel: string;
+  onPress: () => void;
+}) {
+  const { theme } = useTheme();
+  const { colors } = theme;
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
+      accessibilityLabel={`${option.label}, ${durationLabel}`}
+      style={({ pressed }) => [
+        styles.modeTile,
+        {
+          backgroundColor: selected ? colors.primarySoft : colors.surfaceSecondary,
+          borderColor: selected ? colors.primary : 'transparent',
+          borderRadius: theme.radii.md,
+          opacity: pressed ? 0.78 : 1,
+        },
+      ]}>
+      <Ionicons name={option.icon} size={18} color={selected ? colors.primary : colors.textSecondary} />
+      <AppText variant="small" weight="700" color={selected ? 'primary' : 'text'} numberOfLines={1} style={{ marginTop: 5 }}>
+        {option.label}
+      </AppText>
+      <AppText variant="caption" color="secondary" numberOfLines={1} style={{ marginTop: 1 }}>
+        {durationLabel}
+      </AppText>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  timerWrap: { alignItems: 'center', marginTop: 18, marginBottom: 10 },
+  timerHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  statusPill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 11, paddingVertical: 6, flexShrink: 1 },
+  fullScreenPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    minHeight: 32,
+  },
+  timerWrap: { alignItems: 'center', marginTop: 16, marginBottom: 10 },
   plannedRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, marginTop: 6 },
   controlsRow: { flexDirection: 'row', gap: 10, marginTop: 16 },
+  modeRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
+  modeTile: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+    paddingVertical: 10,
+    borderWidth: 1,
+    minHeight: 86,
+  },
+  setupDivider: { height: StyleSheet.hairlineWidth, marginVertical: 14 },
+  setupHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  presetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 },
+  infoRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  infoIcon: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
   contextRow: { flexDirection: 'row', alignItems: 'center', gap: 11 },
   contextIcon: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
   statsRow: { flexDirection: 'row', alignItems: 'center' },

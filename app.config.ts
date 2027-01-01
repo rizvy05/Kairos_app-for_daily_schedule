@@ -74,6 +74,12 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       {
         color: goldenHour.accent,
         defaultChannel: 'kairos-reminders',
+        sounds: [
+          './assets/sounds/kairos_chime.wav',
+          './assets/sounds/kairos_bell.wav',
+          './assets/sounds/kairos_alarm.wav',
+          './assets/sounds/kairos_soft.wav',
+        ],
       },
     ],
     '@react-native-community/datetimepicker',

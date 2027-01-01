@@ -1,12 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Image, Modal, Pressable, StatusBar, StyleSheet, View } from 'react-native';
+import {
+  Animated,
+  Easing,
+  Image,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter, type Href } from 'expo-router';
-import { useTheme } from '@/theme';
+import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { clockColorLabel, resolveClockColor, useTheme } from '@/theme';
 import { useQuery } from '@/hooks/useQuery';
+import { useKeepAwakeWhile } from '@/hooks/useKeepAwakeWhile';
 import { useFeedback } from '@/providers/FeedbackProvider';
 import { useFocusShield } from '@/providers/FocusShieldProvider';
+import { useSettings } from '@/providers/SettingsProvider';
 import { StackScreen } from '@/components/Screen';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
@@ -14,41 +27,94 @@ import { RingProgress } from '@/components/Progress';
 import { SectionTitle } from '@/components/SectionTitle';
 import { LoadingState } from '@/components/EmptyState';
 import { AppText } from '@/components/AppText';
+import { HmsClock } from '@/components/HmsClock';
+import { ClockColorPicker } from '@/components/ClockColorPicker';
 import { listBags } from '@/repositories/shieldRepository';
 import { resumeNativeMonitoring } from '@/services/focusShieldNative';
 import { BREAK_MINUTES, MAX_BREAKS_PER_DAY } from '@/types/shield';
-import { formatClock, formatDuration, formatTimestamp } from '@/utils/date';
+import { formatCountdown, formatDuration, formatTimestamp } from '@/utils/date';
 import { errorMessage } from '@/utils/id';
 
 export function ActiveShieldScreen() {
   const { theme } = useTheme();
   const { colors } = theme;
   const router = useRouter();
+  const params = useLocalSearchParams<{ fullscreen?: string }>();
+  const { width, height } = useWindowDimensions();
   const { toast, confirm } = useFeedback();
+  const { focusSettings, updateFocusSettings } = useSettings();
   const { supported, ready, state, now, refresh, startBreak } = useFocusShield();
   const { data: bags } = useQuery(() => listBags(), []);
   const [breakBusy, setBreakBusy] = useState<number | null>(null);
   const [resuming, setResuming] = useState(false);
-  const [fullScreen, setFullScreen] = useState(false);
-  const [showSeconds, setShowSeconds] = useState(true);
+  const [fullScreen, setFullScreen] = useState(() => params.fullscreen === '1' || params.fullscreen === 'true');
   const modalOpacity = useRef(new Animated.Value(0)).current;
   const modalOffset = useRef(new Animated.Value(28)).current;
+  const halo = useRef(new Animated.Value(0)).current;
+
+  useKeepAwakeWhile(fullScreen && focusSettings.fullScreenKeepAwake, 'kairos-shield-fullscreen');
+
+  useEffect(() => {
+    if (params.fullscreen === '1' || params.fullscreen === 'true') setFullScreen(true);
+  }, [params.fullscreen]);
 
   useEffect(() => {
     if (!fullScreen) return;
+    if (!theme.motion) {
+      modalOpacity.setValue(1);
+      modalOffset.setValue(0);
+      return;
+    }
     modalOpacity.setValue(0);
     modalOffset.setValue(28);
     Animated.parallel([
       Animated.timing(modalOpacity, { toValue: 1, duration: 220, easing: Easing.out(Easing.quad), useNativeDriver: true }),
       Animated.spring(modalOffset, { toValue: 0, damping: 20, stiffness: 150, mass: 0.8, useNativeDriver: true }),
     ]).start();
-  }, [fullScreen, modalOpacity, modalOffset]);
+  }, [fullScreen, theme.motion, modalOpacity, modalOffset]);
+
+  // Slow breathing halo behind the full-screen ring while the shield is running.
+  useEffect(() => {
+    if (!fullScreen || !theme.motion) {
+      halo.stopAnimation();
+      halo.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(halo, { toValue: 1, duration: 2200, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
+        Animated.timing(halo, { toValue: 0, duration: 2200, easing: Easing.inOut(Easing.sin), useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [fullScreen, theme.motion, halo]);
+
+  const clearFullscreenParam = () => {
+    if (params.fullscreen) {
+      try {
+        router.setParams({ fullscreen: '' });
+      } catch {
+        // The route may not accept params in every navigation state; the local state still closes.
+      }
+    }
+  };
 
   const closeFullScreen = () => {
+    if (!theme.motion) {
+      setFullScreen(false);
+      clearFullscreenParam();
+      return;
+    }
     Animated.parallel([
       Animated.timing(modalOpacity, { toValue: 0, duration: 150, easing: Easing.in(Easing.quad), useNativeDriver: true }),
       Animated.timing(modalOffset, { toValue: 18, duration: 150, easing: Easing.in(Easing.quad), useNativeDriver: true }),
-    ]).start(({ finished }) => { if (finished) setFullScreen(false); });
+    ]).start(({ finished }) => {
+      if (finished) {
+        setFullScreen(false);
+        clearFullscreenParam();
+      }
+    });
   };
 
   const redirectTo = state.status === 'completed' ? '/focus-shield/complete' : state.status === 'idle' ? '/focus-shield' : null;
@@ -113,11 +179,14 @@ export function ActiveShieldScreen() {
   const breaksLeft = Math.max(0, MAX_BREAKS_PER_DAY - state.breaksToday);
   // During a break, show the break countdown rather than the overall session end time.
   const displaySeconds = onBreak ? breakRemaining : remainingSeconds;
-  const largeClock = showSeconds
-    ? formatClock(displaySeconds)
-    : displaySeconds >= 3600
-      ? `${Math.floor(displaySeconds / 3600)}:${String(Math.floor((displaySeconds % 3600) / 60)).padStart(2, '0')}`
-      : `${String(Math.floor(displaySeconds / 60)).padStart(2, '0')}`;
+  const accentColor = onBreak ? colors.warning : colors.primary;
+  const accentSoft = onBreak ? colors.warningSoft : colors.successSoft;
+  const accentToken = onBreak ? 'warning' : 'success';
+  const fullScreenRingSize = Math.max(196, Math.min(width - 56, height * 0.34, 320));
+  const fullScreenNumberSize = Math.max(30, Math.min(48, Math.round(fullScreenRingSize / 6.4)));
+  const fullScreenClockColor = resolveClockColor(focusSettings.fullScreenClockColor, theme.isDark) ?? accentColor;
+  const haloOpacity = halo.interpolate({ inputRange: [0, 1], outputRange: [0.32, 0.07] });
+  const haloScale = halo.interpolate({ inputRange: [0, 1], outputRange: [1, 1.05] });
 
   const handleBreak = async (minutes: number) => {
     if (breakBusy !== null) return;
@@ -165,14 +234,14 @@ export function ActiveShieldScreen() {
           <View
             style={[
               styles.statusPill,
-              { backgroundColor: onBreak ? colors.warningSoft : colors.successSoft, borderRadius: theme.radii.full },
+              { backgroundColor: accentSoft, borderRadius: theme.radii.full },
             ]}>
             <Ionicons
               name={onBreak ? 'cafe-outline' : 'shield-checkmark-outline'}
               size={14}
-              color={onBreak ? colors.warning : colors.success}
+              color={accentColor}
             />
-            <AppText variant="caption" weight="700" color={onBreak ? 'warning' : 'success'}>
+            <AppText variant="caption" weight="700" color={accentToken}>
               {onBreak ? 'Break in progress' : 'Blocking is on'}
             </AppText>
           </View>
@@ -186,12 +255,10 @@ export function ActiveShieldScreen() {
             progress={progress}
             size={236}
             strokeWidth={13}
-            color={onBreak ? colors.warning : colors.primary}
+            color={accentColor}
             trackColor={colors.surfaceSecondary}>
             <View style={{ alignItems: 'center', gap: 2 }}>
-              <AppText variant="number" style={{ fontSize: 46, lineHeight: 52, letterSpacing: -1 }}>
-                {formatClock(displaySeconds)}
-              </AppText>
+              <HmsClock totalSeconds={displaySeconds} numberSize={28} color={accentColor} accentColor={accentColor} />
               <AppText variant="caption" color="secondary">
                 {onBreak ? 'break remaining' : 'remaining'}
               </AppText>
@@ -216,7 +283,7 @@ export function ActiveShieldScreen() {
             <Ionicons name="cafe-outline" size={18} color={colors.warning} />
             <View style={styles.flex}>
               <AppText variant="body" weight="700" color="warning">
-                Break ends in {formatClock(breakRemaining)}
+                Break ends in {formatCountdown(breakRemaining)}
               </AppText>
               <AppText variant="caption" color="secondary" style={{ marginTop: 2 }}>
                 Apps are available until the break ends.
@@ -276,7 +343,6 @@ export function ActiveShieldScreen() {
                     <AppText variant="small" weight="600" numberOfLines={1}>
                       {app.appName}
                     </AppText>
-                    
                   </View>
                   <Ionicons name="ban-outline" size={16} color={colors.danger} />
                 </View>
@@ -390,67 +456,132 @@ export function ActiveShieldScreen() {
         <StatusBar hidden />
         <Animated.View style={[styles.fullScreenAnimated, { opacity: modalOpacity, transform: [{ translateY: modalOffset }] }]}>
           <SafeAreaView edges={['top', 'bottom']} style={[styles.fullScreenRoot, { backgroundColor: colors.background }]}>
-          <View style={styles.fullScreenTop}>
-            <View style={[styles.statusPill, { backgroundColor: onBreak ? colors.warningSoft : colors.successSoft, borderRadius: theme.radii.full }]}>
-              <Ionicons name={onBreak ? 'cafe-outline' : 'shield-checkmark-outline'} size={14} color={onBreak ? colors.warning : colors.success} />
-              <AppText variant="caption" weight="700" color={onBreak ? 'warning' : 'success'}>
-                {onBreak ? 'Break in progress' : 'Shield active'}
-              </AppText>
-            </View>
-            <Pressable
-              onPress={closeFullScreen}
-              accessibilityRole="button"
-              accessibilityLabel="Close full-screen timer"
-              hitSlop={12}
-              style={[styles.closeFullScreen, { backgroundColor: colors.surfaceSecondary }]}>
-              <Ionicons name="contract-outline" size={22} color={colors.text} />
-            </Pressable>
-          </View>
-
-          <View style={styles.fullScreenCenter}>
-            <AppText variant="overline" color="secondary" align="center">
-              {state.bagName || bag?.name || 'FOCUS SHIELD'}
-            </AppText>
-            <AppText
-              variant="number"
-              adjustsFontSizeToFit
-              numberOfLines={1}
-              style={[styles.fullScreenClock, { color: onBreak ? colors.warning : colors.primary }]}>
-              {largeClock}
-            </AppText>
-            <AppText variant="body" color="secondary" align="center">
-              {onBreak ? 'Break time remaining' : 'Time remaining'}
-            </AppText>
-            <View style={[styles.fullScreenProgressTrack, { backgroundColor: colors.surfaceSecondary }]}>
-              <View style={[styles.fullScreenProgressFill, { width: `${progress * 100}%`, backgroundColor: onBreak ? colors.warning : colors.primary }]} />
-            </View>
-            <AppText variant="caption" color="muted" align="center">
-              {onBreak ? 'Protection resumes automatically after your break' : `${Math.round(progress * 100)}% complete`}
-            </AppText>
-          </View>
-
-          <View style={[styles.fullScreenBottom, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-            <Pressable
-              onPress={() => setShowSeconds((value) => !value)}
-              accessibilityRole="switch"
-              accessibilityState={{ checked: showSeconds }}
-              accessibilityLabel="Show seconds on the large timer"
-              style={[styles.secondsToggle, { backgroundColor: colors.surfaceSecondary }]}>
-              <Ionicons name={showSeconds ? 'timer-outline' : 'time-outline'} size={20} color={colors.primary} />
-              <View style={{ flex: 1 }}>
-                <AppText variant="body" weight="700">Count seconds</AppText>
+            <ScrollView
+              style={styles.flex}
+              showsVerticalScrollIndicator={false}
+              bounces={false}
+              contentContainerStyle={styles.fullScreenScroll}>
+              <View style={styles.fullScreenTop}>
+                <View style={[styles.statusPill, { backgroundColor: accentSoft, borderRadius: theme.radii.full }]}>
+                  <Ionicons name={onBreak ? 'cafe-outline' : 'shield-checkmark-outline'} size={14} color={accentColor} />
+                  <AppText variant="caption" weight="700" color={accentToken} numberOfLines={1}>
+                    {onBreak ? 'On break' : 'Shield active'}
+                  </AppText>
+                </View>
+                <View style={styles.fullScreenActions}>
+                  <Pressable
+                    onPress={() => updateFocusSettings({ fullScreenKeepAwake: !focusSettings.fullScreenKeepAwake })}
+                    accessibilityRole="switch"
+                    accessibilityState={{ checked: focusSettings.fullScreenKeepAwake }}
+                    accessibilityLabel="Keep screen awake"
+                    hitSlop={6}
+                    style={[
+                      styles.awakePill,
+                      {
+                        backgroundColor: focusSettings.fullScreenKeepAwake ? accentSoft : colors.surfaceSecondary,
+                        borderColor: focusSettings.fullScreenKeepAwake ? fullScreenClockColor : colors.border,
+                        borderRadius: theme.radii.full,
+                      },
+                    ]}>
+                    <Ionicons
+                      name={focusSettings.fullScreenKeepAwake ? 'sunny' : 'sunny-outline'}
+                      size={15}
+                      color={focusSettings.fullScreenKeepAwake ? fullScreenClockColor : colors.textSecondary}
+                    />
+                    <AppText variant="caption" weight="700" color={focusSettings.fullScreenKeepAwake ? 'text' : 'secondary'}>
+                      Keep awake
+                    </AppText>
+                  </Pressable>
+                  <Pressable
+                    onPress={closeFullScreen}
+                    accessibilityRole="button"
+                    accessibilityLabel="Close full-screen timer"
+                    hitSlop={12}
+                    style={[styles.closeFullScreen, { backgroundColor: colors.surfaceSecondary }]}>
+                    <Ionicons name="contract-outline" size={22} color={colors.text} />
+                  </Pressable>
+                </View>
               </View>
-              <View style={[styles.toggleTrack, { backgroundColor: showSeconds ? colors.primary : colors.border }]}>
-                <View style={[styles.toggleThumb, { alignSelf: showSeconds ? 'flex-end' : 'flex-start', backgroundColor: colors.onAccent }]} />
+
+              <View style={styles.fullScreenCenter}>
+                <AppText variant="overline" color="secondary" align="center">
+                  {state.bagName || bag?.name || 'FOCUS SHIELD'}
+                </AppText>
+                <View style={[styles.fullScreenRingStage, { width: fullScreenRingSize, height: fullScreenRingSize }]}>
+                  <Animated.View
+                    pointerEvents="none"
+                    style={[
+                      styles.fullScreenHalo,
+                      {
+                        borderRadius: (fullScreenRingSize + 32) / 2,
+                        borderColor: fullScreenClockColor,
+                        opacity: haloOpacity,
+                        transform: [{ scale: haloScale }],
+                      },
+                    ]}
+                  />
+                  <RingProgress
+                    progress={progress}
+                    size={fullScreenRingSize}
+                    strokeWidth={Math.max(12, Math.round(fullScreenRingSize * 0.05))}
+                    color={fullScreenClockColor}
+                    trackColor={colors.surfaceSecondary}>
+                    <HmsClock
+                      totalSeconds={displaySeconds}
+                      numberSize={fullScreenNumberSize}
+                      color={fullScreenClockColor}
+                      accentColor={fullScreenClockColor}
+                    />
+                  </RingProgress>
+                </View>
+                <AppText variant="body" color="secondary" align="center">
+                  {onBreak ? 'Break time remaining' : 'Time remaining'}
+                </AppText>
+                <AppText variant="caption" color="muted" align="center">
+                  {onBreak
+                    ? 'Protection resumes automatically after your break'
+                    : `${Math.round(progress * 100)}% of ${formatDuration(state.plannedSeconds, { compact: true })} complete`}
+                </AppText>
               </View>
-            </Pressable>
-            <Pressable
-              onPress={closeFullScreen}
-              accessibilityRole="button"
-              style={[styles.exitFullScreenButton, { backgroundColor: colors.primary }]}>
-              <AppText variant="body" weight="700" color="onAccent">Done</AppText>
-            </Pressable>
-          </View>
+
+              <View style={[styles.fullScreenBottom, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <View style={styles.fullScreenColorBlock}>
+                  <AppText variant="caption" color="muted" align="center">
+                    Clock color · {clockColorLabel(focusSettings.fullScreenClockColor)}
+                  </AppText>
+                  <ClockColorPicker
+                    value={focusSettings.fullScreenClockColor}
+                    onChange={(id) => updateFocusSettings({ fullScreenClockColor: id })}
+                  />
+                </View>
+                <View style={styles.fullScreenMetaRow}>
+                  <View style={styles.fullScreenMetaCell}>
+                    <AppText variant="overline" color="muted">
+                      Ends
+                    </AppText>
+                    <AppText variant="small" weight="700" style={{ marginTop: 2 }}>
+                      {state.endsAt ? formatTimestamp(state.endsAt) : '—'}
+                    </AppText>
+                  </View>
+                  <View style={[styles.fullScreenMetaDivider, { backgroundColor: colors.divider }]} />
+                  <View style={styles.fullScreenMetaCell}>
+                    <AppText variant="overline" color="muted">
+                      Breaks left
+                    </AppText>
+                    <AppText variant="small" weight="700" style={{ marginTop: 2 }}>
+                      {breaksLeft} of {MAX_BREAKS_PER_DAY}
+                    </AppText>
+                  </View>
+                </View>
+                <Pressable
+                  onPress={closeFullScreen}
+                  accessibilityRole="button"
+                  style={[styles.exitFullScreenButton, { backgroundColor: colors.primary }]}>
+                  <Ionicons name="contract-outline" size={18} color={colors.onPrimary} />
+                  <AppText variant="body" weight="700" color="onPrimary">Exit full screen</AppText>
+                </Pressable>
+              </View>
+            </ScrollView>
           </SafeAreaView>
         </Animated.View>
       </Modal>
@@ -477,22 +608,39 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   center: { alignItems: 'center', gap: 10, paddingVertical: 12 },
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  statusPill: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 5 },
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    flexShrink: 1,
+  },
   ringWrap: { alignItems: 'center', marginTop: 16, marginBottom: 14 },
   fullScreenButton: { minHeight: 44, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 16, borderRadius: 14 },
   fullScreenAnimated: { flex: 1 },
-  fullScreenRoot: { flex: 1, paddingHorizontal: 22, justifyContent: 'space-between' },
-  fullScreenTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 8 },
+  fullScreenRoot: { flex: 1, paddingHorizontal: 20 },
+  fullScreenScroll: { flexGrow: 1 },
+  fullScreenTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 8, gap: 8 },
+  fullScreenActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  awakePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    height: 36,
+    borderWidth: 1,
+  },
   closeFullScreen: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
-  fullScreenCenter: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12, paddingVertical: 24 },
-  fullScreenClock: { fontSize: 104, lineHeight: 116, letterSpacing: -4, textAlign: 'center', width: '100%', fontVariant: ['tabular-nums'] },
-  fullScreenProgressTrack: { width: '100%', height: 8, borderRadius: 8, overflow: 'hidden', marginTop: 14 },
-  fullScreenProgressFill: { height: '100%', borderRadius: 8 },
+  fullScreenCenter: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12, paddingVertical: 12 },
+  fullScreenRingStage: { alignItems: 'center', justifyContent: 'center' },
+  fullScreenHalo: { position: 'absolute', top: -16, left: -16, right: -16, bottom: -16, borderWidth: 2 },
+  fullScreenColorBlock: { alignItems: 'center', gap: 4 },
   fullScreenBottom: { borderWidth: 1, borderRadius: 22, padding: 14, gap: 12, marginBottom: 10 },
-  secondsToggle: { minHeight: 64, borderRadius: 16, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  toggleTrack: { width: 44, height: 26, borderRadius: 13, padding: 3, justifyContent: 'center' },
-  toggleThumb: { width: 20, height: 20, borderRadius: 10 },
-  exitFullScreenButton: { minHeight: 52, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  fullScreenMetaRow: { flexDirection: 'row', alignItems: 'stretch' },
+  fullScreenMetaCell: { flex: 1, alignItems: 'center' },
+  fullScreenMetaDivider: { width: StyleSheet.hairlineWidth },
+  exitFullScreenButton: { minHeight: 52, borderRadius: 16, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8 },
   breakBanner: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 12 },
   metaRow: { flexDirection: 'row', alignItems: 'stretch', borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 12 },
   metaCell: { flex: 1, alignItems: 'center' },

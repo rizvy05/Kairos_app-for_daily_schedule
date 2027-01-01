@@ -1,0 +1,32 @@
+
+# Dependencies (EAS installs these remotely)
+node_modules/
+
+# Git history
+.git/
+
+# Expo cache
+.expo/
+
+# Local build output
+dist/
+web-build/
+coverage/
+
+# Development tools
+.vscode/
+.idea/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+*.bak
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Large documentation not needed for compilation
+README.md
+IMPLEMENTATION_CHECKLIST.md

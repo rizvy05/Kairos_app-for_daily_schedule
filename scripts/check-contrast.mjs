@@ -69,6 +69,37 @@ for (const [themeId, modes] of Object.entries(palettes)) {
   }
 }
 
+// Verify the selectable full-screen clock accents against every theme surface.
+const CLOCK_START = '/* CLOCK_COLORS_JSON_START */';
+const CLOCK_END = '/* CLOCK_COLORS_JSON_END */';
+const clockStartIndex = source.indexOf(CLOCK_START);
+const clockEndIndex = source.indexOf(CLOCK_END);
+if (clockStartIndex === -1 || clockEndIndex === -1 || clockEndIndex <= clockStartIndex) {
+  console.error('Could not locate CLOCK_COLORS markers in src/theme/tokens.ts');
+  process.exit(1);
+}
+const clockColors = JSON.parse(source.slice(clockStartIndex + CLOCK_START.length, clockEndIndex).trim());
+for (const option of clockColors) {
+  if (option.id === 'auto') continue;
+  for (const [themeId, modes] of Object.entries(palettes)) {
+    for (const [mode, p] of Object.entries(modes)) {
+      const fg = option[mode];
+      for (const [label, bg] of [
+        ['background', p.background],
+        ['card', p.card],
+      ]) {
+        pairsChecked += 1;
+        const ratio = contrast(fg, bg);
+        if (ratio < AA) {
+          failures.push(
+            `clock ${option.id}/${mode} on ${themeId}/${label} is ${ratio.toFixed(2)}:1 (needs ${AA}:1) ${fg} on ${bg}`,
+          );
+        }
+      }
+    }
+  }
+}
+
 if (failures.length > 0) {
   console.error(`WCAG AA check failed (${failures.length} of ${pairsChecked} pairs):`);
   for (const failure of failures) console.error(`  - ${failure}`);

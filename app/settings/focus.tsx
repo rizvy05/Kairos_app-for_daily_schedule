@@ -1,2 +1,2 @@
-import { SettingsDetailScreen } from '@/features/settings/SettingsDetailScreen';
-export default function Screen() { return <SettingsDetailScreen page='focus' />; }
+import { FocusPreferencesScreen } from '@/features/settings/FocusPreferencesScreen';
+export default function Screen() { return <FocusPreferencesScreen />; }

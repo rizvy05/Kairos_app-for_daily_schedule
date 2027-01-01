@@ -2,12 +2,30 @@ import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { SchedulableTriggerInputTypes } from 'expo-notifications';
 import { NOTIFICATION_COLOR } from '@/theme/tokens';
+import {
+  DEFAULT_NOTIFICATION_PREFS,
+  type FocusAlertTone,
+  type ReminderAlertTone,
+} from '@/types/settings';
+import { TONE_LABEL, notificationSoundForTone } from './sounds';
 
 export const REMINDER_CHANNEL_ID = 'kairos-reminders';
 export const FOCUS_CHANNEL_ID = 'kairos-focus';
 
+/**
+ * Android notification channel settings (including the sound) are immutable once created.
+ * Each selectable tone therefore gets its own stable channel id so switching tones always works.
+ */
+export function reminderChannelId(tone: ReminderAlertTone): string {
+  return tone === 'system' ? REMINDER_CHANNEL_ID : `${REMINDER_CHANNEL_ID}-${tone}`;
+}
+
+export function focusChannelId(tone: FocusAlertTone): string {
+  return `${FOCUS_CHANNEL_ID}-${tone}`;
+}
+
 let handlerConfigured = false;
-let channelsReady = false;
+const ensuredChannels = new Set<string>();
 
 /** Foreground presentation: the app shows its own completion UI, so only list entries are kept quietly. */
 export function configureNotificationHandler(): void {
@@ -27,33 +45,72 @@ export function configureNotificationHandler(): void {
   }
 }
 
-export async function ensureChannels(): Promise<void> {
-  if (Platform.OS !== 'android' || channelsReady) return;
+async function ensureAndroidChannel(
+  id: string,
+  name: string,
+  description: string,
+  sound: string,
+  showBadge: boolean,
+  vibrationPattern: number[],
+): Promise<void> {
+  if (Platform.OS !== 'android' || ensuredChannels.has(id)) return;
   try {
-    await Notifications.setNotificationChannelAsync(REMINDER_CHANNEL_ID, {
-      name: 'Reminders',
-      description: 'Task, event, habit, goal and custom reminders',
+    await Notifications.setNotificationChannelAsync(id, {
+      name,
+      description,
       importance: Notifications.AndroidImportance.HIGH,
       lightColor: NOTIFICATION_COLOR,
-      vibrationPattern: [0, 200, 120, 200],
+      vibrationPattern,
       enableVibrate: true,
-      sound: 'default',
-      showBadge: true,
+      sound,
+      showBadge,
     });
-    await Notifications.setNotificationChannelAsync(FOCUS_CHANNEL_ID, {
-      name: 'Focus timer',
-      description: 'Alerts when a focus session or break finishes',
-      importance: Notifications.AndroidImportance.HIGH,
-      lightColor: NOTIFICATION_COLOR,
-      vibrationPattern: [0, 250, 150, 250],
-      enableVibrate: true,
-      sound: 'default',
-      showBadge: false,
-    });
-    channelsReady = true;
+    ensuredChannels.add(id);
   } catch {
-    // Channels are recreated on next call if this failed.
+    // Channels are recreated on the next call if this failed.
   }
+}
+
+/** Ensures the fallback reminder channel exists (also used by the manifest default channel). */
+export async function ensureChannels(): Promise<void> {
+  await ensureAndroidChannel(
+    REMINDER_CHANNEL_ID,
+    'Reminders',
+    'Task, event, habit, goal and custom reminders',
+    'default',
+    true,
+    [0, 200, 120, 200],
+  );
+}
+
+/** Ensures the Android channel for the selected reminder tone and returns its channel id. */
+export async function ensureReminderChannel(tone: ReminderAlertTone): Promise<string> {
+  await ensureChannels();
+  const id = reminderChannelId(tone);
+  if (tone === 'system') return id;
+  await ensureAndroidChannel(
+    id,
+    `Reminders · ${TONE_LABEL[tone]}`,
+    `Reminders with the ${TONE_LABEL[tone].toLowerCase()} ringtone`,
+    notificationSoundForTone(tone),
+    true,
+    [0, 200, 120, 200],
+  );
+  return id;
+}
+
+/** Ensures the Android channel for the selected focus completion tone and returns its channel id. */
+export async function ensureFocusChannel(tone: FocusAlertTone): Promise<string> {
+  const id = focusChannelId(tone);
+  await ensureAndroidChannel(
+    id,
+    `Focus timer · ${TONE_LABEL[tone]}`,
+    `Focus sessions and breaks ending with the ${TONE_LABEL[tone].toLowerCase()} tone`,
+    notificationSoundForTone(tone),
+    false,
+    [0, 250, 150, 250],
+  );
+  return id;
 }
 
 export type PermissionState = 'granted' | 'denied' | 'undetermined';
@@ -97,6 +154,8 @@ export interface NotificationContent {
   title: string;
   body: string;
   data?: Record<string, unknown>;
+  /** Native sound name or `'default'`; Android also relies on the matching channel. */
+  sound?: string;
 }
 
 export type ReminderTrigger =
@@ -131,7 +190,7 @@ export async function scheduleReminderNotification(
         title: content.title,
         body: content.body,
         data: content.data ?? {},
-        sound: 'default',
+        sound: content.sound ?? 'default',
         ...(Platform.OS === 'android' ? { color: NOTIFICATION_COLOR } : {}),
       },
       trigger: input,
@@ -150,17 +209,30 @@ export async function cancelNotification(id: string | null | undefined): Promise
   }
 }
 
-export async function sendTestNotification(title = 'KAIROS', body = 'Notifications are working. Own your moment.'): Promise<boolean> {
-  await ensureChannels();
+export async function sendTestNotification(
+  title = 'KAIROS',
+  body = 'Notifications are working. Own your moment.',
+  tone: ReminderAlertTone = DEFAULT_NOTIFICATION_PREFS.reminderTone,
+): Promise<boolean> {
+  const channelId = await ensureReminderChannel(tone);
+  const sound = notificationSoundForTone(tone);
   try {
     await Notifications.scheduleNotificationAsync({
       content: {
         title,
         body,
-        sound: 'default',
+        sound,
         ...(Platform.OS === 'android' ? { color: NOTIFICATION_COLOR } : {}),
       },
-      trigger: null,
+      trigger:
+        Platform.OS === 'web'
+          ? null
+          : {
+              type: SchedulableTriggerInputTypes.TIME_INTERVAL,
+              seconds: 1,
+              repeats: false,
+              channelId,
+            },
     });
     return true;
   } catch {
